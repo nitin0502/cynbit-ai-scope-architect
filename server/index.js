@@ -27,6 +27,32 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "ok", service: "Cynbit AI Scope Architect API" });
 });
 
+// Helper: Try Gemini models in priority order if one experiences 503 high demand
+async function generateWithFallback(prompt) {
+  const modelsToTry = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.0-flash"];
+  let lastError;
+
+  for (const modelName of modelsToTry) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: {
+          responseMimeType: "application/json",
+        },
+      });
+      const result = await model.generateContent(prompt);
+      return result.response.text();
+    } catch (err) {
+      lastError = err;
+      console.warn(`Model ${modelName} failed (${err.status || err.message}), trying fallback...`);
+      if (![404, 429, 503].includes(err.status)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 // POST: Generate AI Scope Blueprint & Save to MongoDB
 app.post("/api/scopes/generate", async (req, res) => {
   try {
@@ -37,13 +63,6 @@ app.post("/api/scopes/generate", async (req, res) => {
         error: "Client name, email, and project description are required.",
       });
     }
-
-    const model = genAI.getGenerativeModel({
-      model: "gemini-2.5-flash",
-      generationConfig: {
-        responseMimeType: "application/json",
-      },
-    });
 
     const prompt = `
 You are a Principal Solutions Architect at Cynbit Technologies (an engineering studio specializing in scalable digital platforms, AI automation systems, and high-performance web/mobile engineering).
@@ -73,8 +92,7 @@ Return strictly a valid JSON object matching this exact schema:
 Include 3 to 4 realistic sprint phases in "milestones".
 `;
 
-    const result = await model.generateContent(prompt);
-    const responseText = result.response.text();
+    const responseText = await generateWithFallback(prompt);
     const aiData = JSON.parse(responseText);
 
     const savedScope = await Scope.create({
@@ -99,7 +117,7 @@ Include 3 to 4 realistic sprint phases in "milestones".
   } catch (error) {
     console.error("Error generating scope:", error);
     res.status(500).json({
-      error: "Failed to generate project scope. Verify API key and server logs.",
+      error: "AI service is temporarily busy. Please try again in a few seconds.",
     });
   }
 });
